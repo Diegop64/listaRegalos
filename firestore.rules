@@ -1,0 +1,116 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{base}/documents {
+
+    // ── Listas ────────────────────────────────────────────────────────────
+    // Quien tiene el enlace puede ver la lista y tachar. No se pueden
+    // enumerar las listas: sin el identificador (aleatorio) no se llega.
+    // Solo la cuenta de administración las ve todas.
+
+    // Tu cuenta de administración: el único sitio donde se dice quién es.
+    // Si en Firebase usas otro correo, cámbialo aquí.
+    function esAdmin() {
+      return request.auth != null
+        && request.auth.token.email == 'admin@listaregalos.example';
+    }
+
+    function huella(texto) {
+      return hashing.sha256(texto).toHexString().lower();
+    }
+
+    // Cierto si en este mismo lote se ha demostrado tener la llave de edición.
+    function traeLlave(id) {
+      return getAfter(/databases/$(base)/documents/listas/$(id)/secreto/llave).data.hora == request.time;
+    }
+
+    function listaValida() {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['nombre', 'sorpresa'])
+        && d.sorpresa is bool
+        && d.nombre is string && d.nombre.size() > 0 && d.nombre.size() <= 60;
+    }
+
+    function regaloValido() {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['texto', 'foto', 'orden', 'varios', 'enlace', 'objetos'])
+        && d.texto is string && d.texto.size() <= 1000
+        && d.foto is string && d.foto.size() <= 700000
+        && d.orden is number
+        && d.varios is bool
+        && d.enlace is string && d.enlace.size() <= 2000
+        && d.objetos is list && d.objetos.size() <= 40;
+    }
+
+    // Una marca se llama como su regalo (tachado entero) o "regalo_algo" (un
+    // objeto numerado de la foto, o una raya libre, que lleva además su
+    // posición). No puede llevar nada más: ni nombres ni fechas.
+    function marcaPuesta(mid) {
+      let d = request.resource.data;
+      return d.tachado == true
+        && d.candado is string && d.candado.size() == 64
+        && (d.keys().hasOnly(['tachado', 'candado'])
+          || (mid.matches('[^_]+_[^_]+')
+            && d.keys().hasOnly(['tachado', 'candado', 'x1', 'y1', 'x2', 'y2'])
+            && enFoto(d.x1) && enFoto(d.y1) && enFoto(d.x2) && enFoto(d.y2)));
+    }
+
+    // Posición dentro de la foto: de 0 a 1.
+    function enFoto(n) {
+      return n is number && n >= 0 && n <= 1;
+    }
+
+    function marcaQuitada() {
+      let d = request.resource.data;
+      return d.diff(resource.data).affectedKeys().hasOnly(['tachado', 'secreto'])
+        && d.tachado == false
+        && huella(d.secreto) == resource.data.candado;
+    }
+
+    match /listas/{id} {
+      allow get: if true;
+      allow list: if esAdmin();
+      allow create: if listaValida() && traeLlave(id);
+      // "sorpresa" no se puede cambiar después para mirar lo tachado.
+      allow update: if listaValida() && traeLlave(id)
+        && request.resource.data.sorpresa == resource.data.sorpresa;
+      allow delete: if traeLlave(id);
+
+      match /secreto/llave {
+        allow get: if esAdmin(); // con la llave puede corregir cualquier lista
+        allow list, delete: if false;
+
+        allow create: if request.resource.data.keys().hasOnly(['llave', 'nonce', 'prueba', 'hora'])
+          && request.resource.data.llave is string
+          && request.resource.data.llave.size() >= 28
+          && request.resource.data.hora == request.time;
+
+        allow update: if request.resource.data.keys().hasOnly(['llave', 'nonce', 'prueba', 'hora'])
+          && request.resource.data.llave == resource.data.llave
+          && request.resource.data.nonce != resource.data.nonce
+          && request.resource.data.prueba == huella(resource.data.llave + request.resource.data.nonce)
+          && request.resource.data.hora == request.time;
+      }
+
+      match /regalos/{rid} {
+        allow read: if true;
+        allow create, update: if regaloValido() && traeLlave(id);
+        allow delete: if traeLlave(id);
+      }
+
+      match /marcas/{mid} {
+        allow read: if true;
+        allow create: if marcaPuesta(mid)
+          && exists(/databases/$(base)/documents/listas/$(id)/regalos/$(mid.split('_')[0]));
+        allow update: if (resource.data.tachado == false && marcaPuesta(mid))
+          || (resource.data.tachado == true && marcaQuitada());
+        allow delete: if traeLlave(id);
+      }
+    }
+
+    // ── Área privada: solo tu cuenta ──────────────────────────────────────
+    match /privado/{documento=**} {
+      allow read, write: if esAdmin();
+    }
+  }
+}

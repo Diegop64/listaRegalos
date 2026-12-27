@@ -1,0 +1,10 @@
+{
+  "name": "lista-regalos",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node servidor.mjs --abrir",
+    "solo-aqui": "node servidor.mjs --abrir --solo-aqui",
+    "reglas": "npx firebase-tools deploy --only firestore:rules"
+  }
+}

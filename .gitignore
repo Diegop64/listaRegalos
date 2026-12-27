@@ -1,0 +1,6 @@
+node_modules/
+.firebase/
+*.log
+bbdd.json
+bbdd.json.tmp
+_to_delete/
